@@ -54,6 +54,36 @@ import Foundation
         check(!["127.0.0.1", "localhost"].contains(h.baseURL.host ?? ""), "H models never go to a local server")
     }
 
+    // Local model settings: normalize pasted endpoints and apply changes without relaunching.
+    do {
+        check(
+            HoloModels.localEndpoint(" http://127.0.0.1:8000/v1/ ") == "http://127.0.0.1:8000/v1",
+            "a local endpoint is trimmed")
+        check(
+            HoloModels.localEndpoint("http://127.0.0.1:8000/v1/chat/completions") == "http://127.0.0.1:8000/v1",
+            "a pasted chat-completions URL becomes its base URL")
+        check(
+            HoloModels.localEndpoint("ftp://127.0.0.1/v1") == nil
+                && HoloModels.localEndpoint("https://api.hcompany.ai/v1") == nil,
+            "only HTTP(S) servers other than H are accepted")
+
+        let defaults = Preferences.store
+        let oldBase = defaults.string(forKey: "baseURL"), oldModel = defaults.string(forKey: "model")
+        defer { defaults.set(oldBase, forKey: "baseURL"); defaults.set(oldModel, forKey: "model") }
+        Preferences.baseURL = "http://127.0.0.1:8000/v1"
+        Preferences.model = "hover-self-test-local"
+        check(HoloClient.hasLocalModel, "a custom endpoint and model need no H key")
+        Preferences.baseURL = "http://localhost:11434/v1"
+        check(
+            HoloClient.baseURL.absoluteString == "http://localhost:11434/v1",
+            "a new endpoint applies without relaunching")
+        Preferences.model = nil
+        check(!HoloClient.hasLocalModel, "an endpoint without a model is not a complete local configuration")
+        check(
+            HoloClient.key(for: URL(string: "https://api.hcompany.ai/v1")!, hKey: "hk-test") == "hk-test",
+            "a local API key never replaces the H key on H's servers")
+    }
+
     // The TCP warm-up: half a megabyte for a model no server has, so it is turned down without GPU time.
     let ramp = (try? JSONSerialization.jsonObject(with: HoloClient.rampBody)) as? [String: Any]
     check(

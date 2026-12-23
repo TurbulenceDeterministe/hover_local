@@ -25,8 +25,10 @@ public enum Credentials {
         key(["ELEVENLABS_API_KEY", "ELEVEN_API_KEY"], searchFrom: start)
     }
 
-    static func key(_ names: [String], searchFrom start: URL) -> String? {
-        for n in names { if let v = Vault.get(n) { return v } }
+    static func key(_ names: [String], searchFrom start: URL, includeVault: Bool = true) -> String? {
+        if includeVault {
+            for n in names { if let v = Vault.get(n) { return v } }
+        }
         let env = ProcessInfo.processInfo.environment
         for n in names { if let v = env[n], !v.isEmpty { return v } }
         var files: [URL] = []

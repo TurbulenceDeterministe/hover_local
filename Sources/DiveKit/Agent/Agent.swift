@@ -369,8 +369,8 @@ import ImageIO
     public func runInWindow(_ window: BackgroundWindow, request: String, autoToggle: Bool = false) {
         let words = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, !running else { return }
-        guard AXIsProcessTrusted(), let key = Credentials.holoKey() else {
-            onPhase?(.failed("Background tasks need Accessibility and the Holo API key."))
+        guard AXIsProcessTrusted(), let key = Credentials.holoKey() ?? (profile.selfHosted ? "self-hosted" : nil) else {
+            onPhase?(.failed("Background tasks need Accessibility and a connected model."))
             return
         }
         stop(nil)
@@ -2355,13 +2355,14 @@ import ImageIO
         let window = windowInFront()
         return await guardrail.read(
             tool, lines: lines, args: args, witness: witness, frame: frame, pid: executor.background?.pid, mail: SendRule.isMail(window),
-            app: executor.background.map { $0.bundleID } ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier, window: window)
+            app: executor.background?.bundleID ?? frontAppOverride?.bundleID ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier, window: window)
     }
 
     private func scene(_ request: String, frame: Frame, gen: Int, client: HoloClient?, step: Int) -> ActionGuard.Scene {
         let words = request.components(separatedBy: "\n(Before this").first ?? request
         let front = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? lastOtherApp : $0 }
-        var scene = ActionGuard.Scene(request: words, app: executor.background?.name ?? front?.localizedName, frame: frame)
+        var scene = ActionGuard.Scene(
+            request: words, app: executor.background?.name ?? frontAppOverride?.name ?? front?.localizedName, frame: frame)
         scene.background = executor.background != nil
         scene.agreedToSend = steerLog.isEmpty && SendRule.agreed(words, reply: wait.reply)
         if settings.judgeRisky, let client {
@@ -3581,6 +3582,9 @@ import ImageIO
         let words = request.components(separatedBy: "\n(Before this").first ?? request
         return SendRule.held(words, said: ([steerLog] + steering).joined(separator: " "), reply: wait.reply)
     }
+
+    /// A self-test's frontmost app, as its localized name and bundle identifier.
+    var frontAppOverride: (name: String, bundleID: String)?
 
     /// The app and the title of the window in front. A self-test sets it.
     lazy var windowInFront: @MainActor () -> String = { [unowned self] in

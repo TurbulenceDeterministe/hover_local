@@ -11,20 +11,23 @@ public enum WhisperGPU {
         return URLSession(configuration: c)
     }()
 
-    /// The GPU Whisper endpoint (…/v1) when the speech engine is `whisper-gpu`, otherwise nil.
+    /// The selected OpenAI-compatible STT profile, including the migrated `whisper-gpu` one.
+    public static var profile: EndpointProfile? { EndpointProfiles.activeSTT }
+
+    /// The active STT endpoint (…/v1), or nil when another speech engine is selected.
     public static var remote: URL? {
-        guard Preferences.speechEngine == "whisper-gpu" else { return nil }
-        return URL(string: Preferences.whisperURL ?? "http://127.0.0.1:18004/v1")
+        guard let profile, let base = HoloModels.localEndpoint(profile.baseURL, completionPath: "/audio/transcriptions") else { return nil }
+        return URL(string: base)
     }
-    /// The served model name on the GPU endpoint.
-    public static var remoteModel: String { Preferences.whisperGPUModel }
+    /// The served model name on the active endpoint.
+    public static var remoteModel: String { profile?.model ?? Preferences.whisperGPUModel }
 
     /// Whether the pod answers. It may still be loading: retried for about 15 s (then listening does not start).
     public static func start() async -> Bool {
-        guard let remote else { return false }
+        guard let profile, let remote else { return false }
         for _ in 0..<30 {
             var request = URLRequest(url: remote.appendingPathComponent("models")); request.timeoutInterval = 3
-            authorize(&request, remote)
+            authorize(&request, remote, profile: profile)
             if ((try? await session.data(for: request))?.1 as? HTTPURLResponse)?.statusCode == 200 { return true }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
@@ -33,20 +36,20 @@ public enum WhisperGPU {
 
     /// 16 kHz mono 16-bit PCM → text. `prompt` biases the vocabulary.
     public static func transcribe(pcm: Data, prompt: String) async throws -> String {
-        guard let remote else { return "" }
-        let (data, _) = try await session.data(for: remoteRequest(remote, pcm: pcm, prompt: prompt))
+        guard let profile, let remote else { return "" }
+        let (data, _) = try await session.data(for: remoteRequest(remote, pcm: pcm, prompt: prompt, profile: profile))
         let text = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["text"] as? String ?? ""
         return clean(text)
     }
 
     /// The OpenAI-style transcription request for the GPU endpoint (multipart: the clip as WAV, model, language, prompt).
-    static func remoteRequest(_ base: URL, pcm: Data, prompt: String) -> URLRequest {
+    static func remoteRequest(_ base: URL, pcm: Data, prompt: String, profile: EndpointProfile? = nil) -> URLRequest {
         let boundary = "hover-\(UUID().uuidString)"
         var body = Data()
         func field(_ name: String, _ value: String) {
             body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
         }
-        field("model", remoteModel)
+        field("model", profile?.model ?? Preferences.whisperGPUModel)
         field("response_format", "json")
         field("temperature", "0")
         if let language = SpokenLanguage.chosen { field("language", language) }
@@ -58,13 +61,19 @@ public enum WhisperGPU {
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
-        authorize(&request, base)
+        authorize(&request, base, profile: profile)
         return request
     }
 
-    /// H's key for an H endpoint (if Whisper is ever served there); self-hosted tunnels need none.
-    static func authorize(_ request: inout URLRequest, _ base: URL) {
-        guard let host = base.host, host == "hcompany.ai" || host.hasSuffix(".hcompany.ai"), let key = Credentials.holoKey() else { return }
+    /// H's key stays on H hosts; every custom profile uses only its own Vault entry elsewhere.
+    static func authorize(_ request: inout URLRequest, _ base: URL, profile: EndpointProfile? = nil) {
+        if let host = base.host, host == "hcompany.ai" || host.hasSuffix(".hcompany.ai") {
+            if let key = Credentials.holoKey() { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+            return
+        }
+        guard let profile, !profile.credentialID.isEmpty, let key = Credentials.value(profile.credentialID), !key.isEmpty, key != "none" else {
+            return
+        }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     }
 

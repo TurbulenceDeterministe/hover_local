@@ -53,7 +53,7 @@ struct SetupRoot: View {
             HStack(spacing: 22) {
                 Step(number: 1, title: "Privacy", state: stepState(.terms))
                 Step(number: 2, title: "Permissions", state: stepState(.permissions))
-                Step(number: 3, title: "Account", state: stepState(.vault))
+                Step(number: 3, title: "Model", state: stepState(.vault))
                 Step(number: 4, title: "Voice", state: stepState(.speech))
                 Step(number: 5, title: "Ready", state: stepState(.ready))
             }
@@ -86,9 +86,9 @@ struct SetupRoot: View {
                 Button("Continue") { model.next() }.buttonStyle(PrimaryButton()).keyboardShortcut(.defaultAction)
                     .disabled(!model.permissionsReady)
             case .vault:
-                if model.hasHoloKey {
+                if model.hasModel {
                     Button("Continue") { model.next() }.buttonStyle(PrimaryButton()).keyboardShortcut(.defaultAction)
-                } else if !model.signingIn {
+                } else if !model.signingIn && !model.localEditing {
                     Button("Later") { model.next() }.buttonStyle(LinkButton())
                 }
             case .speech:
@@ -193,7 +193,7 @@ struct WelcomePage: View {
                 .anchorPreference(key: WelcomeAnchors.self, value: .bounds) { ["button": $0] }
                 .padding(.top, 14)
                 .arrive(0.15)
-            Text("A few minutes: three permissions, your H account and your voice.")
+            Text("A few minutes: three permissions, your model and your voice.")
                 .font(SetupTheme.sans(12.5)).foregroundStyle(p.faint).padding(.top, 18).arrive(0.2)
             Spacer()
         }
@@ -392,65 +392,118 @@ struct VaultPage: View {
     let compact: Bool
     @Environment(\.palette) private var p
     @State private var advanced = false
+    @State private var local = false
+    @State private var visionEndpoints = false
 
     var body: some View {
-        VStack(spacing: compact ? 12 : 20) {
-            if !compact {
-                VStack(spacing: 8) {
-                    HoloCursor(size: 76)
-                        .background(RoundedRectangle(cornerRadius: 19, style: .continuous).fill(p.panel))
-                        .background(DotGrid().frame(width: 350, height: 128))
-                        .padding(.bottom, 12)
-                    Text(model.hasHoloKey ? "Your H account" : "Connect your H account")
-                        .font(SetupTheme.sans(24, .semibold)).foregroundStyle(p.ink)
-                    if model.hasHoloKey && !advanced {
-                        VaultStatus(model: model, item: Vault.hModels)
-                    } else if !model.hasHoloKey {
-                        Text("Use Holo models to answer questions and take action on your Mac.")
-                            .font(SetupTheme.sans(14)).foregroundStyle(p.soft)
-                    }
-                }
-                .arrive(0)
+        Group {
+            if compact || local || visionEndpoints {
+                ScrollView { content.padding(.horizontal, 48) }
+            } else {
+                content.padding(.horizontal, 48)
             }
-            if model.hasHoloKey && !compact && !advanced {
-                Button("Manage connection") { advanced = true }.buttonStyle(LinkButton())
-            } else if model.hasHoloKey || advanced {
-                VaultCard(model: model, item: Vault.hModels)
-                if advanced {
-                    Button(model.hasHoloKey ? "Back to account" : "Back to sign-in") {
+        }
+        .frame(maxHeight: .infinity, alignment: (compact || local || visionEndpoints) ? .top : .center)
+        .onAppear { if !compact { local = model.hasLocalModel && !model.hasHoloKey } }
+        .onChange(of: model.hasHoloKey) { _, _ in advanced = false }
+        .onDisappear {
+            visionEndpoints = false; model.leaveVault()
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        VStack(spacing: compact ? 12 : 20) {
+            if !compact { header }
+            if !compact && local {
+                LocalModelCard(model: model)
+                Button("H account") {
+                    local = false
+                    model.cancelLocalEdit()
+                }.buttonStyle(LinkButton())
+            } else {
+                hConnection
+                if compact {
+                    LocalModelCard(model: model)
+                } else {
+                    Button(model.hasLocalModel ? "Manage local model" : "Use a local model") {
                         advanced = false
-                        model.replacing.remove(Vault.hModels.id)
-                        model.drafts["HOLO_API_KEY"] = nil
-                        if !model.hasHoloKey { model.checks["HOLO_API_KEY"] = nil }
+                        local = true
+                        model.editLocalModel()
                     }.buttonStyle(LinkButton())
                 }
-            } else if compact {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("H account").font(SetupTheme.sans(14, .semibold)).foregroundStyle(p.ink)
-                        loginDetail
-                    }
-                    Spacer()
-                    loginActions.disabled(model.elevenWaiting)
-                }
-                .padding(16).panel()
+            }
+            if compact || visionEndpoints {
+                EndpointProfilesCard(profiles: model.endpointProfiles, role: .vision)
             } else {
-                VStack(spacing: 14) {
-                    loginActions
-                    loginDetail.multilineTextAlignment(.center).frame(maxWidth: 420)
-                }
+                Button("Image recognition endpoints") { visionEndpoints = true }.buttonStyle(LinkButton())
             }
             if compact {
+                EndpointProfilesCard(profiles: model.endpointProfiles, role: .stt)
                 LocalVoiceCard(model: model)
                 ForEach(Vault.items.filter { !$0.required }) { item in
                     SpeechConnectionCard(model: model, item: item)
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: compact ? .top : .center)
-        .padding(.horizontal, 48)
-        .onChange(of: model.hasHoloKey) { _, _ in advanced = false }
-        .onDisappear { model.leaveVault() }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var header: some View {
+        VStack(spacing: 8) {
+            if !local {
+                HoloCursor(size: 76)
+                    .background(RoundedRectangle(cornerRadius: 19, style: .continuous).fill(p.panel))
+                    .background(DotGrid().frame(width: 350, height: 128))
+                    .padding(.bottom, 12)
+            }
+            Text(
+                local
+                    ? (model.hasLocalModel ? "Your local model" : "Connect your local model")
+                    : (model.hasHoloKey ? "Your H account" : "Connect your H account")
+            )
+            .font(SetupTheme.sans(24, .semibold)).foregroundStyle(p.ink)
+            if local {
+                Text("An OpenAI-compatible server on this Mac or your network. No H account needed.")
+                    .font(SetupTheme.sans(14)).foregroundStyle(p.soft).multilineTextAlignment(.center)
+            } else if model.hasHoloKey && !advanced {
+                VaultStatus(model: model, item: Vault.hModels)
+            } else if !model.hasHoloKey {
+                Text("Use Holo models to answer questions and take action on your Mac.")
+                    .font(SetupTheme.sans(14)).foregroundStyle(p.soft)
+            }
+        }
+        .arrive(0)
+    }
+
+    @ViewBuilder private var hConnection: some View {
+        if model.hasHoloKey && !compact && !advanced {
+            Button("Manage connection") { advanced = true }.buttonStyle(LinkButton())
+        } else if model.hasHoloKey || advanced {
+            VaultCard(model: model, item: Vault.hModels)
+            if advanced {
+                Button(model.hasHoloKey ? "Back to account" : "Back to sign-in") {
+                    advanced = false
+                    model.replacing.remove(Vault.hModels.id)
+                    model.drafts["HOLO_API_KEY"] = nil
+                    if !model.hasHoloKey { model.checks["HOLO_API_KEY"] = nil }
+                }.buttonStyle(LinkButton())
+            }
+        } else if compact {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("H account").font(SetupTheme.sans(14, .semibold)).foregroundStyle(p.ink)
+                    loginDetail
+                }
+                Spacer()
+                loginActions.disabled(model.elevenWaiting)
+            }
+            .padding(16).panel()
+        } else {
+            VStack(spacing: 14) {
+                loginActions
+                loginDetail.multilineTextAlignment(.center).frame(maxWidth: 420)
+            }
+        }
     }
 
     @ViewBuilder private var loginDetail: some View {
@@ -483,6 +536,8 @@ struct VaultPage: View {
                 }.buttonStyle(PrimaryButton()).keyboardShortcut(compact ? nil : .defaultAction)
                 Button("Advanced") {
                     model.cancelSignIn()
+                    model.cancelLocalEdit()
+                    local = false
                     advanced = true
                 }.buttonStyle(LinkButton()).help("Use an H API key")
             }
@@ -490,22 +545,310 @@ struct VaultPage: View {
     }
 }
 
+private struct LocalModelCard: View {
+    @ObservedObject var model: SetupModel
+    @Environment(\.palette) private var p
+    @State private var confirmRemoval = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                RowIcon(symbol: "laptopcomputer")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Local model").font(SetupTheme.sans(14, .semibold)).foregroundStyle(p.ink)
+                    Text(summary)
+                        .font(SetupTheme.sans(12.5)).foregroundStyle(p.soft).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if !model.localEditing {
+                    Button(model.hasLocalModel ? "Replace" : "Connect") { model.editLocalModel() }
+                        .buttonStyle(QuietButton()).fixedSize()
+                }
+            }
+            if model.localEditing {
+                form
+            } else if model.hasLocalModel {
+                configured
+            }
+        }
+        .padding(16).panel()
+    }
+
+    private var summary: String {
+        if model.localEditing { return "Connect an OpenAI-compatible server on this Mac or your network." }
+        if model.hasLocalModel { return "\(model.localModel) · \(model.localEndpoint)" }
+        return "On this Mac or your network. No H account needed."
+    }
+
+    @ViewBuilder private var form: some View {
+        Text("Use the base URL, usually ending in /v1. /chat/completions is added automatically.")
+            .font(SetupTheme.sans(12.5)).foregroundStyle(p.soft).fixedSize(horizontal: false, vertical: true)
+        LocalModelField("Endpoint", placeholder: "http://127.0.0.1:11434/v1", text: $model.localEndpoint)
+        LocalModelField("Model", placeholder: "qwen2.5-coder:7b", text: $model.localModel)
+        LocalModelField("API key", placeholder: "Optional", text: $model.localAPIKey, secure: true) {
+            model.saveLocalModel()
+        }
+        Text("Leaving the API key blank removes any key saved by Hover.")
+            .font(SetupTheme.sans(12)).foregroundStyle(p.faint).fixedSize(horizontal: false, vertical: true)
+        if let check = model.localCheck { LocalModelCheck(check: check) }
+        HStack(spacing: 12) {
+            Spacer()
+            Button("Cancel") { model.cancelLocalEdit() }.buttonStyle(LinkButton())
+            Button("Save") { model.saveLocalModel() }.buttonStyle(QuietButton())
+                .disabled(
+                    model.localEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || model.localModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    @ViewBuilder private var configured: some View {
+        HStack(spacing: 12) {
+            if model.localChecking {
+                HStack(spacing: 7) {
+                    StatusMark(kind: .waiting, size: 14)
+                    Text("Checking").font(SetupTheme.sans(13)).foregroundStyle(p.soft)
+                }
+            } else {
+                LocalModelCheck(check: model.localCheck ?? .ok("Configured"))
+            }
+            Spacer()
+            Button("Check") { model.checkLocalModel() }.buttonStyle(LinkButton()).disabled(model.localChecking)
+            Button("Remove") { confirmRemoval = true }.buttonStyle(LinkButton())
+                .alert("Remove the local model?", isPresented: $confirmRemoval) {
+                    Button("Remove", role: .destructive) { model.removeLocalModel() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Hover will use your H account if one is connected.")
+                }
+        }
+    }
+}
+
+private struct LocalModelField: View {
+    let title: String
+    let placeholder: String
+    let text: Binding<String>
+    let secure: Bool
+    let onSubmit: (() -> Void)?
+    @Environment(\.palette) private var p
+
+    init(_ title: String, placeholder: String, text: Binding<String>, secure: Bool = false, onSubmit: (() -> Void)? = nil) {
+        self.title = title
+        self.placeholder = placeholder
+        self.text = text
+        self.secure = secure
+        self.onSubmit = onSubmit
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(SetupTheme.sans(12, .medium)).foregroundStyle(p.soft)
+            Group {
+                if secure {
+                    SecureField(placeholder, text: text).onSubmit { onSubmit?() }
+                } else {
+                    TextField(placeholder, text: text).onSubmit { onSubmit?() }
+                }
+            }
+            .textFieldStyle(.plain)
+            .font(SetupTheme.mono(13))
+            .foregroundStyle(p.ink)
+            .padding(.horizontal, 10).frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(p.raised))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.hairline, lineWidth: 1))
+        }
+    }
+}
+
+private struct LocalModelCheck: View {
+    let check: Vault.Check
+    @Environment(\.palette) private var p
+    private var status: (text: String, ok: Bool) {
+        switch check {
+        case .ok(let text): return (text, true)
+        case .refused(let text), .unreachable(let text): return (text, false)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            StatusMark(kind: status.ok ? .granted : .denied, size: 14)
+            Text(status.text)
+                .font(SetupTheme.sans(13, status.ok ? .medium : .regular))
+                .foregroundStyle(status.ok ? p.ink : p.bad).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct EndpointProfilesCard: View {
+    @ObservedObject var profiles: EndpointProfilesModel
+    let role: EndpointRole
+    @Environment(\.palette) private var p
+    @State private var confirmRemoval = false
+    @State private var removingID = ""
+
+    private var title: String { role == .stt ? "Speech-to-text endpoints" : "Image recognition endpoints" }
+    private var detail: String {
+        role == .stt
+            ? "Several OpenAI-compatible transcription servers. Choose one here or in the Speech menu."
+            : "Image requests use the active profile; text-only requests stay on the chat model."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(SetupTheme.sans(14, .semibold)).foregroundStyle(p.ink)
+                    Text(detail).font(SetupTheme.sans(12.5)).foregroundStyle(p.soft).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Add") { profiles.beginAdd(role) }.buttonStyle(QuietButton()).fixedSize()
+            }
+            rows
+            if profiles.editingRole == role { form }
+        }
+        .padding(16).panel()
+        .alert("Remove endpoint?", isPresented: $confirmRemoval) {
+            Button("Remove", role: .destructive) {
+                if let profile = profiles.profiles(role).first(where: { $0.id == removingID }) { profiles.remove(profile) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The profile and the API key saved by Hover will be removed from this Mac.")
+        }
+    }
+
+    @ViewBuilder private var rows: some View {
+        if role == .vision { chatRow }
+        let items = profiles.profiles(role)
+        if items.isEmpty, profiles.editingRole != role {
+            Text(role == .stt ? "No custom STT profile." : "No custom vision profile.")
+                .font(SetupTheme.sans(12.5)).foregroundStyle(p.faint)
+        }
+        ForEach(items) { profile in
+            Rectangle().fill(p.hairline).frame(height: 1)
+            row(profile)
+        }
+    }
+
+    private var chatRow: some View {
+        Button(action: profiles.useChatForVision) {
+            HStack(spacing: 9) {
+                Image(systemName: profiles.activeVisionID == nil ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(profiles.activeVisionID == nil ? p.accent : p.faint)
+                Text("Same as chat model").font(SetupTheme.sans(13, .medium)).foregroundStyle(p.ink)
+                Spacer()
+                if profiles.activeVisionID == nil {
+                    Text("Active").font(SetupTheme.sans(12)).foregroundStyle(p.faint)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Use the chat model for images")
+    }
+
+    private func row(_ profile: EndpointProfile) -> some View {
+        let active = profiles.isActive(profile)
+        let checking = profiles.checking.contains(profile.id)
+        return HStack(spacing: 9) {
+            Button {
+                profiles.select(profile)
+            } label: {
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(active ? p.accent : p.faint)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use \(profile.name)")
+            .help("Use this endpoint")
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text(profile.name).font(SetupTheme.sans(13, .semibold)).foregroundStyle(p.ink)
+                    if active { Text("Active").font(SetupTheme.sans(11)).foregroundStyle(p.faint) }
+                }
+                Text("\(profile.model) · \(profile.baseURL)")
+                    .font(SetupTheme.mono(11)).foregroundStyle(p.faint).lineLimit(1).truncationMode(.middle)
+                if checking {
+                    HStack(spacing: 6) {
+                        StatusMark(kind: .waiting, size: 12)
+                        Text("Checking").font(SetupTheme.sans(12)).foregroundStyle(p.soft)
+                    }
+                } else if let check = profiles.checks[profile.id] {
+                    LocalModelCheck(check: check)
+                }
+            }
+            Spacer(minLength: 4)
+            Button("Check") { profiles.check(profile) }.buttonStyle(LinkButton()).disabled(checking).fixedSize()
+            Button("Edit") { profiles.beginEdit(profile) }.buttonStyle(LinkButton()).fixedSize()
+            Button("Remove") {
+                removingID = profile.id; confirmRemoval = true
+            }.buttonStyle(LinkButton()).fixedSize()
+        }
+        .padding(.vertical, 7)
+    }
+
+    @ViewBuilder private var form: some View {
+        Rectangle().fill(p.hairline).frame(height: 1)
+        LocalModelField("Name", placeholder: role == .stt ? "My Whisper server" : "My vision server", text: $profiles.name)
+        LocalModelField(
+            "Endpoint",
+            placeholder: role == .stt ? "http://127.0.0.1:18004/v1" : "http://127.0.0.1:8000/v1",
+            text: $profiles.endpoint)
+        LocalModelField("Model", placeholder: role == .stt ? "whisper-large-v3" : "my-vision-model", text: $profiles.model)
+        LocalModelField("API key", placeholder: "Optional", text: $profiles.apiKey, secure: true) { profiles.save() }
+        Text("Leaving the API key blank removes any key saved by Hover for this profile.")
+            .font(SetupTheme.sans(12)).foregroundStyle(p.faint).fixedSize(horizontal: false, vertical: true)
+        if let error = profiles.formError {
+            Text(error).font(SetupTheme.sans(12)).foregroundStyle(p.bad).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: 12) {
+            Spacer()
+            Button("Cancel") { profiles.cancelEditing() }.buttonStyle(LinkButton())
+            Button("Save") { profiles.save() }.buttonStyle(QuietButton())
+                .disabled(
+                    profiles.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || profiles.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || profiles.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+}
+
 /// Setup's voice step: a model on this Mac, or ElevenLabs with the user's own account or key.
 struct SpeechPage: View {
     @ObservedObject var model: SetupModel
+    @State private var sttEndpoints = false
 
     var body: some View {
+        Group {
+            if sttEndpoints {
+                ScrollView { content }
+            } else {
+                content
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: sttEndpoints ? .top : .center)
+        .onDisappear {
+            sttEndpoints = false; model.leaveVault()
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         VStack(spacing: 22) {
             PageTitle(title: "How should Hover hear you?", lead: "Choose what turns your voice into text. You can change it later in Settings.")
                 .arrive(0)
             VStack(spacing: 12) {
                 SpeechConnectionCard(model: model, item: Vault.elevenLabs)
                 LocalVoiceCard(model: model)
+                if sttEndpoints {
+                    EndpointProfilesCard(profiles: model.endpointProfiles, role: .stt)
+                } else {
+                    Button("Speech-to-text endpoints") { sttEndpoints = true }.buttonStyle(LinkButton())
+                }
             }
             .arrive(0.08)
         }
         .padding(.horizontal, 48).padding(.top, 4)
-        .onDisappear { model.leaveVault() }
     }
 }
 
@@ -665,21 +1008,22 @@ struct VaultCard: View {
     private var signedIn: Bool { item == Vault.elevenLabs && model.elevenConnected }
     private var saved: Bool { signedIn || model.inVault[item.id] == true }
     private var elsewhere: Bool { model.elsewhere[item.id] == true }
+    private var required: Bool { item.required && !(item == Vault.hModels && model.hasLocalModel) }
     private var editing: Bool { (!saved && !elsewhere) || model.replacing.contains(item.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(item.title).font(SetupTheme.sans(14, .semibold)).foregroundStyle(p.ink)
-                if item.required || model.mode == .settings {
-                    Text(item.required ? "Required" : "Optional").font(SetupTheme.sans(12)).foregroundStyle(p.faint)
+                if required || model.mode == .settings {
+                    Text(required ? "Required" : "Optional").font(SetupTheme.sans(12)).foregroundStyle(p.faint)
                 }
                 Spacer()
                 if !signedIn, let link = item.link {
                     Button(item.linkTitle) { NSWorkspace.shared.open(link) }.buttonStyle(LinkButton())
                 }
             }
-            if editing || item.required {
+            if editing || required {
                 Text(item.detail).font(SetupTheme.sans(12.5)).foregroundStyle(p.soft).fixedSize(horizontal: false, vertical: true)
             }
             if editing {
@@ -717,7 +1061,7 @@ struct VaultCard: View {
                     if !signedIn {
                         Button(saved ? "Replace" : "Save in Vault") { model.replacing.insert(item.id) }.buttonStyle(QuietButton())
                     }
-                    if saved && (item.required || signedIn) {
+                    if saved && (required || signedIn) {
                         Button("Disconnect") { confirmDisconnect = true }.buttonStyle(LinkButton())
                             .alert(signedIn ? "Disconnect ElevenLabs?" : "Disconnect H on this Mac?", isPresented: $confirmDisconnect) {
                                 Button("Disconnect", role: .destructive) { model.remove(item.id) }

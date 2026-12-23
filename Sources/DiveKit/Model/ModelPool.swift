@@ -119,11 +119,36 @@ public enum HedgedCall {
         options: HoloClient.Options, hedge: Bool = true, preferred: String? = nil,
         onModel: (@Sendable (Outcome) -> Void)? = nil
     ) -> AsyncThrowingStream<HoloClient.Event, Error> {
+        var options = options
+        options.resolve(messages: messages)
         let (out, continuation) = AsyncThrowingStream.makeStream(of: HoloClient.Event.self)
+        if let profile = options.profile {
+            // An explicit endpoint serves one model: no chat-model race, budget fallback or H fallback.
+            options.model = profile.id
+            let task = Task {
+                do {
+                    var reported = false
+                    for try await event in client.stream(messages: messages, tools: tools, options: options) {
+                        if case .firstByte = event { continue }
+                        if !reported {
+                            reported = true
+                            onModel?(Outcome(model: profile.id, hedged: false, attempts: 1))
+                        }
+                        continuation.yield(event)
+                    }
+                    continuation.finish()
+                } catch {
+                    if Task.isCancelled { continuation.finish() } else { continuation.finish(throwing: error) }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+            return out
+        }
+        let resolvedOptions = options
         let race = Race()
         @Sendable func launch(_ model: String, hedged: Bool) {
             pool.noteCall(model)
-            var o = options; o.model = model
+            var o = resolvedOptions; o.model = model
             let t0 = ProcessInfo.processInfo.systemUptime
             let index = race.add()
             let task = Task {

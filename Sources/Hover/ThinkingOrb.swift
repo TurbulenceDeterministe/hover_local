@@ -455,10 +455,10 @@ final class ThinkingOrbView: NSView {
         let unit = side / 2
         let gain = pow(64 / Double(side), 0.3)
         let cx = bounds.midX, cy = bounds.midY
-        let pull = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.42 * touch
+        let pull: Double = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.42 * touch
         for o in stride(from: 0, to: cur.count, by: 4) {
-            let dx = pointer.x - cur[o], dy = pointer.y - cur[o + 1]
-            let close = touch > 0 ? exp(-(dx * dx + dy * dy) / 0.5) : 0
+            let dx = Double(pointer.x) - cur[o], dy = Double(pointer.y) - cur[o + 1]
+            let close: Double = touch > 0 ? exp(-(dx * dx + dy * dy) / 0.5) : 0
             let rad = CGFloat(cur[o + 2] * gain * (1 + 0.25 * touch * close)) * unit
             let x = cx + CGFloat(cur[o] + dx * pull * close) * unit, y = cy + CGFloat(cur[o + 1] + dy * pull * close) * unit
             let light = min(1, cur[o + 3] + touch * (0.1 + 0.35 * close))

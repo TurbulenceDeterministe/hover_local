@@ -177,7 +177,7 @@ import Foundation
             && wbody.contains("name=\"prompt\"\r\n\r\nleft, right\r\n") && wbody.contains("filename=\"u.wav\"") && wbody.contains("RIFF")
             && wreq.value(forHTTPHeaderField: "Authorization") == nil,
         "GPU Whisper request: multipart model/prompt/WAV to …/audio/transcriptions, no key for a tunnel")
-    check(WhisperGPU.remote == nil || UserDefaults.standard.string(forKey: "speechEngine") == "whisper-gpu", "GPU Whisper only with speechEngine whisper-gpu")
+    check(WhisperGPU.remote == nil || EndpointProfiles.activeSTT != nil, "GPU Whisper only with an active STT profile")
 
     // The Vault and the speech engine: ElevenLabs by default once connected, and no key change switches it off.
     check(

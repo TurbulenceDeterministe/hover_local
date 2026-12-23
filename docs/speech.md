@@ -80,9 +80,14 @@ Push-to-talk, explicit wake word mode and self-hosted models skip this extra cal
 Stop remains immediate. If the connection to the speech service was lost, Hover connects again and sends the recording of
 what you just said; it reports an error only when that fails too. Speech hints use built-in terms and vocabulary you supply.
 
-## GPU Whisper
+## GPU Whisper and other STT endpoints
 
-Use an OpenAI-compatible Whisper server. These commands select the default local tunnel.
+Open **Settings › Vault › Speech-to-text endpoints** and choose **Add** to save an OpenAI-compatible transcription
+server. Each profile has a name, base URL, model identifier and optional API key stored separately in the Vault.
+Save several profiles, then select the active one with its radio button or in the **Speech** menu. A pasted
+`/audio/transcriptions` URL is normalized to its base URL. The same card is available during setup.
+
+The former single-server commands still work and migrate into a profile on the next save:
 
 ```bash
 defaults write io.holodive.agent whisperURL http://127.0.0.1:18004/v1

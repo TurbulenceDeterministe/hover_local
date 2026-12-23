@@ -10,6 +10,16 @@ public struct ModelProfile: Sendable, Equatable {
     /// "required" on the H API. "auto" on a self-hosted vLLM: its qwen3_coder parser reads the model's own
     /// `<tool_call>` format, where "required" would force JSON-schema decoding the models were not trained on.
     public let toolChoice: String
+    /// The Vault entry for this server, or nil to use the general self-hosted key.
+    public let credentialID: String?
+
+    public init(id: String, title: String, baseURL: URL, toolChoice: String, credentialID: String? = nil) {
+        self.id = id
+        self.title = title
+        self.baseURL = baseURL
+        self.toolChoice = toolChoice
+        self.credentialID = credentialID
+    }
 
     public var selfHosted: Bool { !HServer.allCases.contains { $0.base == baseURL.absoluteString } }
 }
@@ -43,6 +53,21 @@ public enum HoloModels {
     static func url(_ text: String) -> URL? {
         let url = URL(string: text.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")))
         return ["api.hcompany.ai", "api.eu.hcompany.ai"].contains(url?.host?.lowercased() ?? "") ? nil : url
+    }
+
+    /// The base URL of an OpenAI-compatible server. Accept a pasted completion URL too, but store only its base.
+    public static func localEndpoint(_ text: String, completionPath: String = "/chat/completions") -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+            components.host != nil, components.query == nil, components.fragment == nil
+        else { return nil }
+        var path = components.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix(completionPath) { path.removeLast(completionPath.count) }
+        components.path = path
+        guard let normalized = components.string, let url = url(normalized) else { return nil }
+        return url.absoluteString
     }
 
     /// Where the H models are: the H Models API, or `HOLO_BASE_URL` / `baseURL` when that names another remote server

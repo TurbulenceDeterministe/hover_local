@@ -94,6 +94,24 @@ final class SimulatedServer: URLProtocol {
     check(
         HServer.tooSlow(pieces: 11, seconds: 3) && !HServer.tooSlow(pieces: 300, seconds: 3) && !HServer.tooSlow(pieces: 1, seconds: 0.5),
         "a server too slow to work with")
+
+    // A local-only configuration has no H credential, so a failure must not send the conversation to H.
+    let defaults = Preferences.store
+    let oldBase = defaults.string(forKey: "baseURL"), oldModel = defaults.string(forKey: "model")
+    defer {
+        defaults.set(oldBase, forKey: "baseURL"); defaults.set(oldModel, forKey: "model")
+        SimulatedServer.status = nil
+    }
+    Preferences.baseURL = local
+    Preferences.model = "hover-self-test-local"
+    SimulatedServer.status = 0
+    let localClient = HoloClient(apiKey: "self-hosted", protocols: [SimulatedServer.self])
+    var options = HoloClient.Options()
+    options.model = "hover-self-test-local"
+    do {
+        for try await _ in localClient.stream(messages: [.user("Hello")], tools: [], options: options) {}
+    } catch {}
+    check(SimulatedServer.asked() == ["127.0.0.1"], "a local-only failure never falls back to H")
 }
 
 /// Europe answers once for a key; no answer decides nothing.

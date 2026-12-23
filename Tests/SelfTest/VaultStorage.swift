@@ -44,6 +44,29 @@ func vaultStorageChecks() async {
         let (result, asked) = await connect(code)
         check(result == expected && asked == ["api.hcompany.ai"], "the US server alone checks a key: \(result) from \(asked)")
     }
+
+    func local(_ code: Int?, key: String? = "local-secret") async -> (Vault.Check, URLRequest?) {
+        var asked: URLRequest?
+        let result = await Vault.checkLocal(endpoint: "http://127.0.0.1:8000/v1/chat/completions", key: key) { request in
+            asked = request
+            guard let code else { throw URLError(.cannotConnectToHost) }
+            let data = Data(#"{"data":[{"id":"local"}]}"#.utf8)
+            return (data, HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!)
+        }
+        return (result, asked)
+    }
+    let (connected, localRequest) = await local(200)
+    check(
+        connected == .ok("Connected, 1 model")
+            && localRequest?.url?.absoluteString == "http://127.0.0.1:8000/v1/models"
+            && localRequest?.value(forHTTPHeaderField: "Authorization") == "Bearer local-secret",
+        "a local server is checked at /models with its own key")
+    let (_, withoutKey) = await local(200, key: nil)
+    check(withoutKey?.value(forHTTPHeaderField: "Authorization") == nil, "a server without a key gets no Bearer header")
+    let (refused, _) = await local(401)
+    check(refused == .refused("The server refused this API key"), "a refused local key is explained")
+    let (unreachable, _) = await local(nil)
+    check(unreachable == .unreachable("Can’t reach this server: check the endpoint"), "an offline local server is explained")
 }
 
 /// Stands in for the Secure Enclave, which a virtual machine does not have.

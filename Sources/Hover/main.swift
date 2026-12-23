@@ -98,17 +98,17 @@ import DiveKit
             guard let self, !self.live else { return }
             self.paint()
         }
-        // While the H key is missing, a click on the orb opens the Vault. The list it opens holds the question too: the
+        // While no model is connected, a click on the orb opens the Vault. The list it opens holds the question too: the
         // caption can go.
         orb.onOrbClick = { [weak self] in
             if let self, self.question { self.question = false; self.answerBubble.dismiss(); self.settle() }
-            guard Credentials.holoKey() == nil else { return false }
+            guard !HoloClient.isConfigured else { return false }
             SetupWindowController.shared.showSettings(tab: .vault)
             return true
         }
-        // The widget opens the composer, or the Vault while the H key is missing.
+        // The widget opens the composer, or the Vault while no model is connected.
         orb.onOpen = { [weak self] in
-            if Credentials.holoKey() == nil { SetupWindowController.shared.showSettings(tab: .vault) } else { self?.composer.show() }
+            if !HoloClient.isConfigured { SetupWindowController.shared.showSettings(tab: .vault) } else { self?.composer.show() }
         }
         orb.onMic = { [weak self] in self?.toggleVoice() }
         orb.onQuit = { NSApp.terminate(nil) }
@@ -167,9 +167,9 @@ import DiveKit
         }
         composer.onSubmit = { [weak self] text in
             guard let self, self.termsAccepted() else { return }
-            if Credentials.holoKey() == nil {
+            if !HoloClient.isConfigured {
                 SetupWindowController.shared.showSettings(tab: .vault)
-                self.orb.say("Sign in with H to start", quiet: true, hold: 3)
+                self.orb.say("Connect a model to start", quiet: true, hold: 3)
                 return
             }
             if self.agent.running { self.agent.steer(text) } else { self.agent.start(text) }
@@ -182,7 +182,7 @@ import DiveKit
         menuBarIcon = MenuBarIcon { [weak self] in self?.menuBarLines() ?? [] }
         registerHotKey()
         DispatchQueue.global(qos: .utility).async { TaskLog.eraseOldRecordings() }
-        // First launch, or a key or permission missing: the setup window (Granola-style permissions, the Vault).
+        // First launch, or a model or permission missing: the setup window (Granola-style permissions, the Vault).
         let setup = SetupWindowController.shared
         setup.model.onKeysChanged = { [weak self] in self?.prepare() }
         setup.model.onTermsAccepted = { [weak self] in
@@ -216,13 +216,13 @@ import DiveKit
             setup.showSettings(tab: .permissions)
         }
         // The widget says what is missing until it is set.
-        if Credentials.holoKey() == nil {
-            orb.say("Sign in with H", detail: "click to connect", hold: 8)
+        if !HoloClient.isConfigured {
+            orb.say("Connect a model", detail: "click to connect", hold: 8)
         }
         NotificationCenter.default.addObserver(forName: Vault.didChange, object: nil, queue: .main) { [weak self] notification in
-            guard notification.object as? String == Vault.hModels.id else { return }
+            guard let id = notification.object as? String, id == Vault.hModels.id || id == Vault.localModelKey else { return }
             MainActor.assumeIsolated {
-                guard let self, Credentials.holoKey() != nil, !self.agent.running else { return }
+                guard let self, HoloClient.isConfigured, !self.agent.running else { return }
                 self.orb.say("Hover is ready", detail: "⌃H to talk", quiet: true, hold: 3)
             }
         }
@@ -702,21 +702,22 @@ import DiveKit
         return menu
     }
 
-    /// The speech-to-text engines this Mac can use: the cloud ones once connected, the default first, Parakeet on this Mac, and
-    /// the GPU Whisper pod once its address is set (`whisperURL`).
+    /// The speech-to-text engines this Mac can use: cloud providers, Parakeet, and every saved STT profile.
     static func speechEngines() -> [(id: String, title: String)] {
         var out: [(id: String, title: String)] = []
         if CloudSpeech.hasElevenLabs { out.append(("elevenlabs", "ElevenLabs")) }
         if Credentials.gradiumKey() != nil { out.append(("gradium", "Gradium")) }
         out.append(("local", Parakeet.installed ? "On this Mac (Parakeet)" : "On this Mac (download…)"))
-        if Preferences.whisperURL != nil { out.append(("whisper-gpu", "Whisper large-v3 · GPU pod")) }
+        for profile in EndpointProfiles.profiles(.stt) { out.append((profile.engineID, profile.name)) }
         return out
     }
 
-    /// The engine the menus show as in use: a cloud engine without its key falls back to this Mac.
+    /// The engine the menus show as in use: a missing cloud key or deleted STT profile falls back to this Mac.
     static var speechEngineInUse: String {
         let engine = CloudSpeech.engine
-        return ["gradium", "elevenlabs"].contains(engine) && !ScribeLink.enabled ? "local" : engine
+        if ["gradium", "elevenlabs"].contains(engine) && !ScribeLink.enabled { return "local" }
+        if (engine == "whisper-gpu" || engine.hasPrefix("stt-")) && EndpointProfiles.activeSTT == nil { return "local" }
+        return engine
     }
 
     func speechMenu() -> NSMenu {
@@ -783,7 +784,12 @@ import DiveKit
     @objc func stopTask() { confirm.finish(false); agent.stop("Stopped from the menu") }
     @objc func stopFromShortcut() { confirm.finish(false); agent.stop("Stop shortcut pressed") }
 
-    private func prepare() { if Terms.accepted { agent.prepare() } }
+    private func prepare() {
+        guard Terms.accepted else { return }
+        agent.settings.model = Preferences.model ?? HoloModels.main
+        agent.settings.fallbackModel = Preferences.fallbackModel
+        agent.prepare()
+    }
 
     /// Asks again at each launch which of H's servers takes the key: the access of an account can change.
     private func chooseServer() {

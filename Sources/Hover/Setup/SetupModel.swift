@@ -32,6 +32,16 @@ import SwiftUI
     @Published private(set) var signIn: SignInState = .idle
     @Published private(set) var elevenConnected = false
     @Published private(set) var elevenWaiting = false
+    @Published var localEndpoint = ""
+    @Published var localModel = ""
+    @Published var localAPIKey = ""
+    @Published var localEditing = false
+    @Published private(set) var localConfigured = false
+    @Published private(set) var localKeyStored = false
+    @Published private(set) var localChecking = false
+    @Published private(set) var localCheck: Vault.Check?
+    private var localCheckTask: Task<Void, Never>?
+    let endpointProfiles = EndpointProfilesModel()
     /// The voice model on this Mac (Parakeet). `preparing`: macOS compiles it once, which takes a while.
     enum LocalVoice: Equatable { case absent, downloading(Double), preparing, ready, failed(String) }
     @Published var localVoice: LocalVoice = Parakeet.installed ? .ready : .absent
@@ -50,6 +60,8 @@ import SwiftUI
     private var timer: Timer?
 
     init() {
+        endpointProfiles.onSTTChanged = { [weak self] in self?.onSpeechChanged?() }
+        endpointProfiles.onVisionChanged = { [weak self] in self?.onKeysChanged?() }
         refreshPermissions()
         refreshKeys()
     }
@@ -89,7 +101,7 @@ import SwiftUI
 
     func granted(_ kind: PermissionKind) -> Bool { states[kind] == .granted }
     /// The last page's button opens the microphone.
-    var startsTalking: Bool { page == .ready && granted(.microphone) && hasHoloKey && Ears.available && !voiceComing }
+    var startsTalking: Bool { page == .ready && granted(.microphone) && hasModel && Ears.available && !voiceComing }
     /// Screen Recording counts once the user went to allow it: macOS applies it when Hover reopens.
     var permissionsReady: Bool { granted(.accessibility) && granted(.microphone) && (granted(.screen) || asked.contains(.screen)) }
 
@@ -141,8 +153,10 @@ import SwiftUI
 
     func leaveVault() {
         cancelSignIn()
+        cancelLocalEdit()
         for id in replacing { cancelEdit(id) }
         drafts.removeAll()
+        endpointProfiles.cancelEditing()
     }
 
     func connectElevenLabs() {
@@ -226,6 +240,7 @@ import SwiftUI
 
     /// Something can hear the user, or is about to: setup may go on.
     var hasVoice: Bool {
+        if WhisperGPU.remote != nil { return true }
         switch localVoice {
         case .ready, .downloading, .preparing: return true
         case .absent, .failed: return hasElevenLabs
@@ -246,14 +261,123 @@ import SwiftUI
             inVault[item.id] = Vault.has(item.id)
             elsewhere[item.id] = inVault[item.id] != true && currentKey(item.id) != nil
         }
+        localConfigured = HoloClient.hasLocalModel
+        localKeyStored = Vault.has(Vault.localModelKey)
+        if !localEditing {
+            localEndpoint = savedLocalEndpoint ?? ""
+            localModel = localConfigured ? Preferences.model ?? "" : ""
+            localAPIKey = ""
+        }
         useElevenLabs = CloudSpeech.engine == "elevenlabs"
+        endpointProfiles.reload()
     }
 
     var hasHoloKey: Bool { inVault["HOLO_API_KEY"] == true || elsewhere["HOLO_API_KEY"] == true }
+    var hasLocalModel: Bool { localConfigured }
+    var hasModel: Bool { hasHoloKey || hasLocalModel }
+    private var savedLocalEndpoint: String? {
+        guard HoloClient.isSelfHosted else { return nil }
+        return Preferences.baseURL ?? HoloClient.baseURL.absoluteString
+    }
 
     var hasElevenLabs: Bool {
         let id = Vault.elevenLabs.id
         return (elevenConnected && ElevenLabsConnection.supported) || inVault[id] == true || elsewhere[id] == true
+    }
+
+    // MARK: local model
+
+    func editLocalModel() {
+        cancelSignIn()
+        localCheckTask?.cancel()
+        localCheckTask = nil
+        localChecking = false
+        localCheck = nil
+        localEndpoint = savedLocalEndpoint ?? ""
+        localModel = localConfigured ? Preferences.model ?? "" : ""
+        localAPIKey = ""
+        localEditing = true
+    }
+
+    func cancelLocalEdit() {
+        localCheckTask?.cancel()
+        localCheckTask = nil
+        localChecking = false
+        localCheck = nil
+        localEditing = false
+        localAPIKey = ""
+        localEndpoint = savedLocalEndpoint ?? ""
+        localModel = localConfigured ? Preferences.model ?? "" : ""
+    }
+
+    func saveLocalModel() {
+        guard let endpoint = HoloModels.localEndpoint(localEndpoint) else {
+            localCheck = .refused("Enter a valid HTTP(S) base URL, such as http://127.0.0.1:11434/v1")
+            return
+        }
+        let name = localModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            localCheck = .refused("Enter the model identifier shown by your server")
+            return
+        }
+        guard !HoloModels.hosted.contains(name) else {
+            localCheck = .refused("Enter the local model’s identifier, not an H model")
+            return
+        }
+        let key = localAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty || localKeyStored {
+            guard Vault.set(Vault.localModelKey, key.isEmpty ? nil : key) else {
+                localCheck = .refused("Hover couldn’t save the API key on this Mac")
+                return
+            }
+        }
+        Preferences.baseURL = endpoint
+        Preferences.model = name
+        localEndpoint = endpoint
+        localModel = name
+        localAPIKey = ""
+        localEditing = false
+        localCheck = nil
+        refreshKeys()
+        onKeysChanged?()
+        checkLocalModel()
+    }
+
+    func checkLocalModel() {
+        guard localConfigured, let endpoint = savedLocalEndpoint else { return }
+        let model = Preferences.model
+        let key = Credentials.value(Vault.localModelKey)
+        localCheckTask?.cancel()
+        localChecking = true
+        localCheck = nil
+        localCheckTask = Task { [weak self] in
+            let result = await Vault.checkLocal(endpoint: endpoint, key: key)
+            guard !Task.isCancelled else { return }
+            guard let self, self.savedLocalEndpoint == endpoint, Preferences.model == model else { return }
+            self.localChecking = false
+            self.localCheck = result
+            self.localCheckTask = nil
+        }
+    }
+
+    func removeLocalModel() {
+        localCheckTask?.cancel()
+        localCheckTask = nil
+        localChecking = false
+        if localKeyStored {
+            guard Vault.set(Vault.localModelKey, nil) else {
+                localCheck = .refused("Hover couldn’t remove the API key from this Mac")
+                return
+            }
+        }
+        Preferences.model = nil
+        // An H URL is ignored as an override: it also masks a HOLO_BASE_URL left in the environment.
+        Preferences.baseURL = Credentials.value("HOLO_BASE_URL") == nil ? nil : HoloClient.defaultBaseURL
+        localEditing = false
+        localAPIKey = ""
+        localCheck = nil
+        refreshKeys()
+        onKeysChanged?()
     }
 
     func saving(_ id: String) -> Bool { speechSaves[id] != nil }
@@ -394,7 +518,7 @@ import SwiftUI
     static var needsSetup: Bool {
         !Preferences.setupDone
             || !Terms.accepted
-            || Credentials.holoKey() == nil
+            || !HoloClient.isConfigured
             || !AXIsProcessTrusted()
     }
 }

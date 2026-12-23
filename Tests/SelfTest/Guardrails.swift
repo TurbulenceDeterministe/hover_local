@@ -368,6 +368,16 @@ private func focus(_ kind: ActionGate.Focus.Kind, _ label: String = "", button: 
         agent.settings.voiceReplies = false
         agent.settings.taskEvidence = false  // it asks which app is in front
         agent.windowInFront = { window }
+        let app = window.split(separator: " ").first.map(String.init) ?? window
+        let bundle: String
+        switch app {
+        case "Slack": bundle = "com.tinyspeck.slackmacgap"
+        case "Finder": bundle = "com.apple.finder"
+        case "Terminal": bundle = "com.apple.Terminal"
+        case "Mail": bundle = "com.apple.mail"
+        default: bundle = "com.apple.Safari"
+        }
+        agent.frontAppOverride = (app, bundle)
         agent.guardrail.focus = { _ in place }
         agent.guardrail.labels = { $0.y > 900 ? ["Trash"] : [] }
         return agent

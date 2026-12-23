@@ -56,6 +56,15 @@ public struct Message: Sendable, Equatable {
         return nil
     }
 
+    /// Whether this message carries an image and therefore uses the active vision profile.
+    public var hasImage: Bool {
+        guard case .parts(let parts) = content else { return false }
+        return parts.contains { part in
+            if case .image(_) = part { return true }
+            return false
+        }
+    }
+
     /// The content when it is a list of parts (a screenshot turn).
     public var parts: [Part]? {
         get {

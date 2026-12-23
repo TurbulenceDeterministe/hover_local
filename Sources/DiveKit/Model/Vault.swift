@@ -35,6 +35,8 @@ public enum Vault {
         required: false, link: URL(string: "https://elevenlabs.io/app/settings/api-keys"), linkTitle: "Manage keys",
         placeholder: "ElevenLabs API key")
     public static let items = [hModels, elevenLabs, gradium]
+    /// The key of the user's OpenAI-compatible server. It never replaces the H key.
+    public static let localModelKey = "HOLO_BASE_KEY"
 
     /// Posted on the main queue after a secret changes.
     public static let didChange = Notification.Name("HoverVaultDidChange")
@@ -135,6 +137,39 @@ public enum Vault {
             }
         } catch {
             return .unreachable("No answer: check your connection")
+        }
+    }
+
+    /// Checks an OpenAI-compatible server without sending a prompt or any screen content.
+    public static func checkLocal(endpoint: String, key: String?) async -> Check {
+        await checkLocal(endpoint: endpoint, key: key) { try await URLSession.shared.data(for: $0) }
+    }
+
+    static func checkLocal(
+        endpoint: String, key: String?, send: (URLRequest) async throws -> (Data, URLResponse)
+    ) async -> Check {
+        guard let base = HoloModels.localEndpoint(endpoint), let url = URL(string: base) else {
+            return .refused("Enter a valid HTTP(S) endpoint")
+        }
+        var request = URLRequest(url: url.appendingPathComponent("models"), timeoutInterval: 10)
+        let key = key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        do {
+            let (data, response) = try await send(request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            switch code {
+            case 200..<300:
+                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                if let models = json?["data"] as? [[String: Any]] {
+                    return .ok("Connected, \(models.count) model\(models.count == 1 ? "" : "s")")
+                }
+                return .ok("Connected")
+            case 401, 403: return .refused("The server refused this API key")
+            case 404: return .unreachable("No OpenAI-compatible /models endpoint at this address")
+            default: return .unreachable("The server answered \(code)")
+            }
+        } catch {
+            return .unreachable("Can’t reach this server: check the endpoint")
         }
     }
 

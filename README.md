@@ -15,12 +15,12 @@ Hover uses Holo models to answer questions about your screen, click and type.</p
 
 ## Get started
 
-You need an **Apple Silicon Mac running macOS 14 or later** and an [H account](https://platform.hcompany.ai) with access to H Models.
+You need an **Apple Silicon Mac running macOS 14 or later** and either an [H account](https://platform.hcompany.ai) with access to H Models or an OpenAI-compatible model on your Mac or network.
 
 1. **Install Hover.** Open [Hover.dmg](https://github.com/hcompai/hover/releases/latest/download/Hover.dmg) and drag Hover into Applications.
    Coming from HoloPrime? [Quit and delete it first](docs/usage.md#first-launch).
 2. **Grant access.** Allow Accessibility, Screen Recording and Microphone during setup. Reopen the app when prompted.
-3. **Connect your H account.** Choose **Sign in with H** in **Account** and continue with Google in your browser. Hover saves a dedicated key on your Mac. To use an existing key, choose **Advanced**.
+3. **Connect your model.** Choose **Sign in with H** and continue with Google in your browser, or **Use a local model** to enter an OpenAI-compatible endpoint, model identifier and optional API key. Hover saves keys on your Mac. To use an existing H key, choose **Advanced**.
 4. **Choose how Hover hears you.** Connect ElevenLabs to talk in any of 15 languages, or download the voice model (483 MB, free, no account) to keep your audio on your Mac.
 
 ## Your first task
@@ -101,6 +101,8 @@ to reset a preference. See [Preferences.swift](Sources/DiveKit/Preferences.swift
 | `baseURL URL` | H Models API | OpenAI-compatible server (or `HOLO_BASE_URL=` in `.env.holo`); a self-hosted one gets one model, no per-minute limit, no race |
 | `model NAME` | `holo4-27b-hover` | Holo model |
 | `endpoints -dict ID URL …` | see Models | A model's server, e.g. `my-model http://127.0.0.1:8000/v1` (or `HOLO_ENDPOINTS=id=url,…` in `.env.holo`); a self-hosted one gets one model, no per-minute limit, no race |
+| `endpointProfiles.stt\|vision -array DICTS` | `[]` | Saved STT and vision profiles (`id`, `name`, `model`, `baseURL`, `credentialID`); each secret stays in the Vault under its own credential ID |
+| `visionProfileID ID` | nil (chat model) | The active vision profile. Image requests use it; text-only requests stay on the chat model |
 | `toolChoice auto\|required` | per server | Override the tool choice |
 | `fallbackModel NAME` | `holo4-27b` | Used while `model` is rate limited |
 | `thinking off\|auto\|task\|on` | `task` | Reasoning before a step. `task`: every step but the first, so the first action stays fast; a request to click something (“click Save”) reasons from the first. `auto`: only after a step that failed or changed nothing. With `auto` and `off`, a report that a check cannot confirm ends the task instead of going back to Holo |
@@ -116,8 +118,8 @@ to reset a preference. See [Preferences.swift](Sources/DiveKit/Preferences.swift
 | `voiceReplies -bool YES` | off | Speak answers aloud (the mic is muted meanwhile) |
 | `sileroVAD -bool YES` | off | Use the optional Silero model for speech detection |
 | `smartTurn -bool YES` | off | Use the optional Smart Turn model to time the end of your turn without ElevenLabs |
-| `speechEngine elevenlabs\|gradium\|local\|whisper-gpu` | ElevenLabs if connected, then Gradium, then this Mac | Choose the transcription engine in the Speech menu. ElevenLabs Scribe accepts browser sign-in or a key. Removing the selected speech connection restores automatic selection. See [speech options](docs/speech.md). |
-| `whisperURL URL` | `http://127.0.0.1:18004/v1` | The GPU Whisper endpoint (OpenAI-compatible `/audio/transcriptions`) |
+| `speechEngine elevenlabs\|gradium\|local\|whisper-gpu\|stt-ID` | ElevenLabs if connected, then Gradium, then this Mac | Choose a provider or a saved STT profile in the Speech menu. ElevenLabs Scribe accepts browser sign-in or a key. Removing the selected speech connection restores automatic selection. See [speech options](docs/speech.md). |
+| `whisperURL URL` | `http://127.0.0.1:18004/v1` | The former single GPU Whisper endpoint; it migrates into `endpointProfiles.stt` on the next profile save |
 | `judgeRisky -bool NO` | on | Holo says what a click or a key would do before it happens; off, Hover asks you each time it would have asked Holo |
 | `touchTolerance -float PT` | `30` | Trackpad movement in half a second that counts as taking over; less is a resting hand. `0`: any movement pauses the task |
 | `touchPauses off\|touch` | on | Moving, scrolling, clicking or typing stops Hover at once, a drag or a text under way included; it goes on when you let go, from a new look at the screen. `off`: your input only delays the next action. `touch`: a finger that lands on the trackpad without moving does too (experimental) |

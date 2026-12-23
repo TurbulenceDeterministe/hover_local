@@ -12,16 +12,27 @@ public final class HoloClient: @unchecked Sendable {
     /// `.env.holo`), else the H Models API. A self-hosted vLLM needs no H key and has no per-minute limit.
     /// H's Models API: the server that took the key (`HServer`).
     public static var defaultBaseURL: String { HServer.current.base }
-    private static let savedURL = Preferences.baseURL ?? Credentials.key(["HOLO_BASE_URL"], searchFrom: Bundle.main.bundleURL)
+    private static let externalURL = Credentials.key(
+        ["HOLO_BASE_URL"], searchFrom: Bundle.main.bundleURL, includeVault: false)
+    private static var savedURL: String? { Preferences.baseURL ?? externalURL }
     public static var baseURL: URL { server(savedURL) }
     static func server(_ saved: String?) -> URL { saved.flatMap(HoloModels.url) ?? URL(string: defaultBaseURL)! }
     /// True when calls go to a self-hosted server rather than the H Models API.
     public static var isSelfHosted: Bool { savedURL.flatMap(HoloModels.url) != nil }
+    /// A complete local configuration: a custom server and the identifier of the model it serves.
+    public static var hasLocalModel: Bool {
+        guard isSelfHosted, let model = Preferences.model else { return false }
+        return HoloModels.profile(model).selfHosted
+    }
+    /// Either an H account or a local model can answer requests.
+    public static var isConfigured: Bool { Credentials.holoKey() != nil || hasLocalModel }
     public static var endpoint: URL { baseURL.appendingPathComponent("chat/completions") }
     static var hEndpoint: URL { URL(string: defaultBaseURL + "/chat/completions")! }
     /// The key for a self-hosted server (HOLO_BASE_KEY), never the H key: that one goes to H only.
-    static let selfHostedKey: String = Credentials.key(["HOLO_BASE_KEY"], searchFrom: Bundle.main.bundleURL) ?? "none"
-    /// While a self-hosted server is unreachable (a dropped tunnel), calls go to the H Models API for a minute.
+    private static let externalSelfHostedKey = Credentials.key(
+        [Vault.localModelKey], searchFrom: Bundle.main.bundleURL, includeVault: false)
+    static var selfHostedKey: String { Vault.get(Vault.localModelKey) ?? externalSelfHostedKey ?? "none" }
+    /// While a self-hosted server is unreachable and an H key is available, calls go to the H Models API for a minute.
     public static let hFallbackModel = Preferences.hFallbackModel
     /// The server of a model that has its own (an endpoint override):
     /// its calls go there even when the app talks to the H Models API, which does not serve it. Nil for H models.
@@ -33,10 +44,20 @@ public final class HoloClient: @unchecked Sendable {
     nonisolated(unsafe) private static var downUntil: [String: Date] = [:]
     public static func isDown(_ url: URL) -> Bool { downLock.withLock { Date() < (downUntil[url.host ?? ""] ?? .distantPast) } }
     static func markDown(_ url: URL) { downLock.withLock { downUntil[url.host ?? ""] = Date().addingTimeInterval(60) } }
-    /// The H key goes to H's own servers only; another server gets HOLO_BASE_KEY.
-    static func key(for url: URL, hKey: String) -> String {
-        if let host = url.host, host == "hcompany.ai" || host.hasSuffix(".hcompany.ai") {
-            return Credentials.key(["HOLO_BASE_KEY"], searchFrom: Bundle.main.bundleURL) ?? hKey
+    private static let credentialLock = NSLock()
+    nonisolated(unsafe) private static var externalCredentials: [String: String?] = [:]
+
+    /// The H key goes to H's own servers only; another server gets its own key, then the general self-hosted key.
+    static func key(for url: URL, hKey: String, credentialID: String? = nil) -> String {
+        if let host = url.host, host == "hcompany.ai" || host.hasSuffix(".hcompany.ai") { return hKey }
+        if let credentialID {
+            if let key = Vault.get(credentialID) { return key }
+            return credentialLock.withLock {
+                if let cached = externalCredentials[credentialID] { return cached ?? "none" }
+                let key = Credentials.key([credentialID], searchFrom: Bundle.main.bundleURL, includeVault: false)
+                externalCredentials.updateValue(key, forKey: credentialID)
+                return key ?? "none"
+            }
         }
         return selfHostedKey
     }
@@ -56,6 +77,8 @@ public final class HoloClient: @unchecked Sendable {
     }
 
     public struct Options: Sendable {
+        public enum Role: Sendable { case chat, vision }
+
         public var model = "holo4-35b-a3b"
         public var thinking = false
         public var temperature: Double?
@@ -74,7 +97,39 @@ public final class HoloClient: @unchecked Sendable {
         /// of the conversation from the same replica, whose prefix cache holds the conversation so far.
         /// Without it, each call goes to any replica and usually finds nothing cached.
         public var session: String?
+        /// Set from the message content. A vision profile is explicit and bypasses model pooling and H fallback.
+        public var role: Role?
+        public var profile: ModelProfile?
         public init() {}
+
+        mutating func resolve(messages: [Message]) {
+            if role == nil { role = messages.contains(where: \.hasImage) ? .vision : .chat }
+            resolveProfile()
+        }
+
+        mutating func resolve(payload: [String: Any]) {
+            if role == nil { role = Self.hasImage(payload) ? .vision : .chat }
+            resolveProfile()
+        }
+
+        private mutating func resolveProfile() {
+            guard role == .vision else { return }
+            if let profile {
+                model = profile.id
+                return
+            }
+            guard let vision = EndpointProfiles.activeVision else { return }
+            model = vision.id
+            profile = vision
+        }
+
+        private static func hasImage(_ payload: [String: Any]) -> Bool {
+            guard let messages = payload["messages"] as? [[String: Any]] else { return false }
+            return messages.contains { message in
+                guard let parts = message["content"] as? [[String: Any]] else { return false }
+                return parts.contains { ($0["type"] as? String) == "image_url" }
+            }
+        }
     }
 
     /// Network timings of one request, from URLSession's task metrics.
@@ -158,7 +213,7 @@ public final class HoloClient: @unchecked Sendable {
             switch self {
             case .http(let code, let message): return "Holo \(code): \(message)"
             case .rateLimited(_, let message): return "Holo 429: \(message)"
-            case .noKey: return "Open the Vault and sign in with H to continue."
+            case .noKey: return "Open Settings and connect an H account or a local model to continue."
             }
         }
     }
@@ -237,7 +292,9 @@ public final class HoloClient: @unchecked Sendable {
     }
 
     public func body(messages: [Message], tools: [[String: Any]], options: Options) -> [String: Any] {
-        let profile = HoloModels.profile(options.model)
+        var options = options
+        options.resolve(messages: messages)
+        let profile = options.profile ?? HoloModels.profile(options.model)
         var body: [String: Any] = [
             "model": options.model,
             "messages": messages.map(\.json),
@@ -264,11 +321,17 @@ public final class HoloClient: @unchecked Sendable {
     }
 
     public func stream(messages: [Message], tools: [[String: Any]], options: Options) -> AsyncThrowingStream<Event, Error> {
-        stream(body(messages: messages, tools: tools, options: options), options: options)
+        var options = options
+        options.resolve(messages: messages)
+        return stream(body(messages: messages, tools: tools, options: options), options: options)
     }
 
     /// Streams the answer to a body built before (`RecordedRequest`).
     public func stream(_ payload: [String: Any], options: Options) -> AsyncThrowingStream<Event, Error> {
+        var payload = payload
+        var options = options
+        options.resolve(payload: payload)
+        if options.profile != nil { payload["model"] = options.model }
         let entered = ProcessInfo.processInfo.systemUptime
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: Event.self)
         let task = Task { [session, key, self] in
@@ -276,9 +339,14 @@ public final class HoloClient: @unchecked Sendable {
                 // Self-hosted first (its own key, a short idle timeout); if it cannot be reached before any byte
                 // came back, the same request goes to the H Models API with an H model.
                 // The server other than the H Models API, if any: the model's own or the configured self-hosted one.
-                let alt: URL? =
-                    Self.modelServer(options.model).map { $0.appendingPathComponent("chat/completions") }
-                    ?? (Self.isSelfHosted ? Self.endpoint : nil)
+                let alt: URL?
+                if let profile = options.profile {
+                    alt = profile.selfHosted ? profile.baseURL.appendingPathComponent("chat/completions") : nil
+                } else {
+                    alt =
+                        Self.modelServer(options.model).map { $0.appendingPathComponent("chat/completions") }
+                        ?? (Self.isSelfHosted ? Self.endpoint : nil)
+                }
                 func open(onH: Bool) async throws -> (URLSession.AsyncBytes, URLResponse) {
                     var body = payload
                     if onH && alt != nil { body["model"] = Self.hFallbackModel }
@@ -287,7 +355,9 @@ public final class HoloClient: @unchecked Sendable {
                     let inEurope = url.absoluteString.hasPrefix(HServer.europe.base)
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
-                    request.setValue("Bearer \(isH ? key : Self.key(for: url, hKey: key))", forHTTPHeaderField: "Authorization")
+                    request.setValue(
+                        "Bearer \(isH ? key : Self.key(for: url, hKey: key, credentialID: options.profile?.credentialID))",
+                        forHTTPHeaderField: "Authorization")
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     Self.identify(&request, session: options.session, onH: isH)
@@ -317,16 +387,20 @@ public final class HoloClient: @unchecked Sendable {
                     return (bytes, response)
                 }
                 let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+                // A local-only configuration never sends the conversation to H: there is no H key to authenticate there.
+                let canFallBack = options.profile == nil && key != "self-hosted"
                 if let alt, !Self.isDown(alt) {
-                    do { (bytes, response) = try await open(onH: false) } catch  where Self.unreachable(error) && !Task.isCancelled {
+                    do { (bytes, response) = try await open(onH: false) } catch  where Self.unreachable(error) && canFallBack && !Task.isCancelled {
                         Self.markDown(alt)
                         Self.countFallback()
                         continuation.yield(.fellBack)
                         (bytes, response) = try await open(onH: true)
                     }
-                } else {
-                    if alt != nil { Self.countFallback() }
+                } else if alt != nil, canFallBack {
+                    Self.countFallback()
                     (bytes, response) = try await open(onH: true)
+                } else {
+                    (bytes, response) = try await open(onH: alt == nil)
                 }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else {

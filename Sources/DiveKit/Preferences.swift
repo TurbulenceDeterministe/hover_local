@@ -30,7 +30,10 @@ public enum Preferences {
 
     /// OpenAI-compatible server (or `HOLO_BASE_URL=` in `.env.holo`); a self-hosted one gets one model, no
     /// per-minute limit, no race
-    public static var baseURL: String? { store.string(forKey: "baseURL") }
+    public static var baseURL: String? {
+        get { store.string(forKey: "baseURL") }
+        set { store.set(newValue, forKey: "baseURL") }
+    }
 
     /// H's server that took the key (`HServer`)
     static var server: String? {
@@ -49,6 +52,21 @@ public enum Preferences {
     /// A model's server, e.g. `my-model http://127.0.0.1:8000/v1` (or `HOLO_ENDPOINTS=id=url,…` in
     /// `.env.holo`); a self-hosted one gets one model, no per-minute limit, no race
     public static var endpoints: [String: Any] { store.dictionary(forKey: "endpoints") ?? [:] }
+
+    /// Saved STT and vision servers. Secrets are referenced by credentialID and stay in the Vault.
+    public static func endpointProfileRecords(_ role: String) -> [[String: String]] {
+        store.array(forKey: "endpointProfiles.\(role)") as? [[String: String]] ?? []
+    }
+
+    public static func setEndpointProfileRecords(_ records: [[String: String]], role: String) {
+        store.set(records, forKey: "endpointProfiles.\(role)")
+    }
+
+    /// The active vision profile; nil sends image requests to the chat model.
+    public static var visionProfileID: String? {
+        get { store.string(forKey: "visionProfileID") }
+        set { store.set(newValue, forKey: "visionProfileID") }
+    }
 
     /// Override the tool choice
     public static var toolChoice: String? { store.string(forKey: "toolChoice") }
@@ -210,8 +228,11 @@ public enum Preferences {
         set { store.set(newValue, forKey: "voiceSensitivity") }
     }
 
-    /// The GPU Whisper endpoint (OpenAI-compatible `/audio/transcriptions`)
-    public static var whisperURL: String? { store.string(forKey: "whisperURL") }
+    /// The former single GPU Whisper endpoint, migrated into the STT profiles on the next save.
+    public static var whisperURL: String? {
+        get { store.string(forKey: "whisperURL") }
+        set { store.set(newValue, forKey: "whisperURL") }
+    }
 
     public static var whisperGPUModel: String { store.string(forKey: "whisperGPUModel") ?? "whisper-large-v3" }
 
